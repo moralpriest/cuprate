@@ -13,6 +13,9 @@ use std::{
 #[derive(Debug, Default, Clone)]
 pub struct StaticBanList {
     v4_ips: HashSet<u32>,
+    /// Fast O(1) lookup for `/24` IPv4 subnets (stored as `bits >> 8`), which
+    /// make up the vast majority of Monero spy-node ban lists.
+    v4_slash24: HashSet<u32>,
     v4_cidrs: Vec<(u32, u32)>,
     v6_ips: HashSet<u128>,
     v6_cidrs: Vec<(u128, u128)>,
@@ -21,7 +24,11 @@ pub struct StaticBanList {
 impl StaticBanList {
     /// Total number of rules (exact IPs + CIDR subnets).
     pub fn len(&self) -> usize {
-        self.v4_ips.len() + self.v4_cidrs.len() + self.v6_ips.len() + self.v6_cidrs.len()
+        self.v4_ips.len()
+            + self.v4_slash24.len()
+            + self.v4_cidrs.len()
+            + self.v6_ips.len()
+            + self.v6_cidrs.len()
     }
 
     /// Whether the ban list has no entries.
@@ -29,9 +36,10 @@ impl StaticBanList {
         self.len() == 0
     }
 
-    /// Load a ban list from `path`. Logs a warning and returns an empty list on I/O error.
-    pub fn load_from_path(path: &Path) -> Self {
-        match std::fs::read_to_string(path) {
+    /// Load a ban list from `path` asynchronously. Logs a warning and returns
+    /// an empty list on I/O error.
+    pub async fn load_from_path(path: &Path) -> Self {
+        match tokio::fs::read_to_string(path).await {
             Ok(text) => {
                 let list = Self::parse(&text);
                 tracing::info!(
@@ -64,6 +72,10 @@ impl StaticBanList {
                 );
             }
         }
+        list.v4_cidrs.sort_unstable();
+        list.v4_cidrs.dedup();
+        list.v6_cidrs.sort_unstable();
+        list.v6_cidrs.dedup();
         list
     }
 
@@ -77,6 +89,8 @@ impl StaticBanList {
                     let bits = u32::from(v4);
                     if prefix == 32 {
                         self.v4_ips.insert(bits);
+                    } else if prefix == 24 {
+                        self.v4_slash24.insert(bits >> 8);
                     } else {
                         let mask = if prefix == 0 {
                             0
@@ -138,7 +152,7 @@ impl StaticBanList {
 
     fn contains_v4(&self, v4: Ipv4Addr) -> bool {
         let bits = u32::from(v4);
-        if self.v4_ips.contains(&bits) {
+        if self.v4_ips.contains(&bits) || self.v4_slash24.contains(&(bits >> 8)) {
             return true;
         }
         self.v4_cidrs
@@ -167,16 +181,21 @@ mod tests {
             "\
             # Monero Research Lab spy node ban list
             45.13.179.0/24
+            45.13.179.0/24
+            10.20.0.0/16
+            10.20.0.0/16
             5.75.129.208 # inline comment
             2001:db8::/32
             2001:db8:1::1
             not-an-ip
             ",
         );
-        assert_eq!(list.len(), 4);
+        assert_eq!(list.len(), 5);
         assert!(list.contains("45.13.179.1".parse().unwrap()));
         assert!(list.contains("45.13.179.254".parse().unwrap()));
         assert!(!list.contains("45.13.180.1".parse().unwrap()));
+        assert!(list.contains("10.20.99.1".parse().unwrap()));
+        assert!(!list.contains("10.21.0.1".parse().unwrap()));
         assert!(list.contains("5.75.129.208".parse().unwrap()));
         assert!(!list.contains("5.75.129.209".parse().unwrap()));
         assert!(list.contains("::ffff:45.13.179.42".parse().unwrap()));

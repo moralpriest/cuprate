@@ -83,11 +83,10 @@ pub async fn init_address_book<Z: BorshNetworkZone>(
         }
     };
 
-    let static_ban_list = cfg
-        .ban_list
-        .as_deref()
-        .map(StaticBanList::load_from_path)
-        .unwrap_or_default();
+    let static_ban_list = match cfg.ban_list.as_deref() {
+        Some(path) => StaticBanList::load_from_path(path).await,
+        None => StaticBanList::default(),
+    };
     let address_book = book::AddressBook::<Z>::with_static_ban_list(
         cfg,
         white_list,
