@@ -2,7 +2,9 @@
 //!
 //! This module holds the address book service for a specific network zone.
 use std::{
+    any::Any,
     collections::{HashMap, HashSet},
+    net::IpAddr,
     panic,
     task::{Context, Poll},
     time::Duration,
@@ -28,8 +30,8 @@ use cuprate_p2p_core::{
 use cuprate_pruning::PruningSeed;
 
 use crate::{
-    peer_list::PeerList, store::save_peers_to_disk, AddressBookConfig, AddressBookError,
-    BorshNetworkZone,
+    ban_list::StaticBanList, peer_list::PeerList, store::save_peers_to_disk, AddressBookConfig,
+    AddressBookError, BorshNetworkZone,
 };
 
 #[cfg(test)]
@@ -62,11 +64,22 @@ pub struct AddressBook<Z: BorshNetworkZone> {
 
     banned_peers: HashMap<<Z::Addr as NetZoneAddress>::BanID, Instant>,
     banned_peers_queue: DelayQueue<<Z::Addr as NetZoneAddress>::BanID>,
+    static_ban_list: StaticBanList,
 
     peer_save_task_handle: Option<JoinHandle<std::io::Result<()>>>,
     peer_save_interval: Interval,
 
     cfg: AddressBookConfig<Z>,
+}
+
+fn addr_in_static_ban_list<A: NetZoneAddress>(addr: &A, ban_list: &StaticBanList) -> bool {
+    if ban_list.is_empty() {
+        return false;
+    }
+    let ban_id = addr.ban_id();
+    let any: &dyn Any = &ban_id;
+    any.downcast_ref::<IpAddr>()
+        .is_some_and(|ip| ban_list.contains(*ip))
 }
 
 impl<Z: BorshNetworkZone> AddressBook<Z> {
@@ -76,6 +89,28 @@ impl<Z: BorshNetworkZone> AddressBook<Z> {
         gray_peers: Vec<ZoneSpecificPeerListEntryBase<Z::Addr>>,
         anchor_peers: Vec<Z::Addr>,
     ) -> Self {
+        Self::with_static_ban_list(
+            cfg,
+            white_peers,
+            gray_peers,
+            anchor_peers,
+            StaticBanList::default(),
+        )
+    }
+
+    pub fn with_static_ban_list(
+        cfg: AddressBookConfig<Z>,
+        mut white_peers: Vec<ZoneSpecificPeerListEntryBase<Z::Addr>>,
+        mut gray_peers: Vec<ZoneSpecificPeerListEntryBase<Z::Addr>>,
+        mut anchor_peers: Vec<Z::Addr>,
+        static_ban_list: StaticBanList,
+    ) -> Self {
+        if !static_ban_list.is_empty() {
+            white_peers.retain(|p| !addr_in_static_ban_list(&p.adr, &static_ban_list));
+            gray_peers.retain(|p| !addr_in_static_ban_list(&p.adr, &static_ban_list));
+            anchor_peers.retain(|a| !addr_in_static_ban_list(a, &static_ban_list));
+        }
+
         let white_list = PeerList::new(white_peers);
         let gray_list = PeerList::new(gray_peers);
         let anchor_list = HashSet::from_iter(anchor_peers);
@@ -97,6 +132,7 @@ impl<Z: BorshNetworkZone> AddressBook<Z> {
             connected_peers_ban_id: HashMap::new(),
             banned_peers,
             banned_peers_queue,
+            static_ban_list,
             peer_save_task_handle: None,
             peer_save_interval,
             cfg,
@@ -224,9 +260,10 @@ impl<Z: BorshNetworkZone> AddressBook<Z> {
         }
     }
 
-    /// Checks if a peer is banned.
+    /// Checks if a peer is banned (either statically or dynamically).
     fn is_peer_banned(&self, peer: &Z::Addr) -> bool {
-        self.banned_peers.contains_key(&peer.ban_id())
+        addr_in_static_ban_list(peer, &self.static_ban_list)
+            || self.banned_peers.contains_key(&peer.ban_id())
     }
 
     /// Checks when a peer will be unbanned.
@@ -235,6 +272,9 @@ impl<Z: BorshNetworkZone> AddressBook<Z> {
     ///   the [`Instant`] the peer will be unbanned
     /// - If the peer is not banned, this returns [`None`]
     fn peer_unban_instant(&self, peer: &Z::Addr) -> Option<Instant> {
+        if addr_in_static_ban_list(peer, &self.static_ban_list) {
+            return Some(Instant::now() + Duration::from_secs(365 * 24 * 60 * 60));
+        }
         self.banned_peers.get(&peer.ban_id()).copied()
     }
 

@@ -18,6 +18,7 @@ fn test_cfg<Z: NetworkZone>() -> AddressBookConfig<Z> {
         peer_store_directory: PathBuf::new(),
         peer_save_period: Duration::from_secs(60),
         our_own_address: None,
+        ban_list: None,
     }
 }
 
@@ -33,6 +34,7 @@ fn make_fake_address_book(numb_white: u32, numb_gray: u32) -> AddressBook<TestNe
         connected_peers_ban_id: Default::default(),
         banned_peers: Default::default(),
         banned_peers_queue: Default::default(),
+        static_ban_list: Default::default(),
         peer_save_task_handle: None,
         peer_save_interval: interval(Duration::from_secs(60)),
         cfg: test_cfg(),

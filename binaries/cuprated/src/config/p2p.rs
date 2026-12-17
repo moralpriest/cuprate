@@ -373,6 +373,13 @@ config_struct! {
         /// Type     | Duration
         /// Examples | { secs = 90, nanos = 0 }, { secs = 100, nano = 123 }
         pub peer_save_period: Duration,
+
+        #[comment_out = true]
+        /// Path to a `monerod`-format static ban list file (IPs and CIDR subnets).
+        ///
+        /// Type     | Path
+        /// Examples | "/path/to/ban_list.txt"
+        pub ban_list: Option<std::path::PathBuf>,
     }
 }
 
@@ -382,6 +389,7 @@ impl Default for AddressBookConfig {
             max_white_list_length: 1_000,
             max_gray_list_length: 5_000,
             peer_save_period: Duration::from_secs(90),
+            ban_list: None,
         }
     }
 }
@@ -400,6 +408,7 @@ impl AddressBookConfig {
             peer_store_directory: address_book_path(cache_dir, network),
             peer_save_period: self.peer_save_period,
             our_own_address,
+            ban_list: self.ban_list.clone(),
         }
     }
 }

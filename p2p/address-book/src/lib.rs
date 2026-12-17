@@ -14,9 +14,12 @@ use std::{io::ErrorKind, path::PathBuf, time::Duration};
 
 use cuprate_p2p_core::{NetZoneAddress, NetworkZone};
 
+mod ban_list;
 mod book;
 mod peer_list;
 mod store;
+
+pub use ban_list::StaticBanList;
 
 /// The address book config.
 #[derive(Debug, Clone)]
@@ -36,6 +39,8 @@ pub struct AddressBookConfig<Z: NetworkZone> {
 
     /// Our own address to advertise to peers. (Only set if `Z::BROADCAST_OWN_ADDR` = `true`)
     pub our_own_address: Option<Z::Addr>,
+    /// Optional path to a `monerod`-format `ban_list.txt` (IPs and CIDR subnets).
+    pub ban_list: Option<PathBuf>,
 }
 
 /// Possible errors when dealing with the address book.
@@ -78,7 +83,18 @@ pub async fn init_address_book<Z: BorshNetworkZone>(
         }
     };
 
-    let address_book = book::AddressBook::<Z>::new(cfg, white_list, gray_list, Vec::new());
+    let static_ban_list = cfg
+        .ban_list
+        .as_deref()
+        .map(StaticBanList::load_from_path)
+        .unwrap_or_default();
+    let address_book = book::AddressBook::<Z>::with_static_ban_list(
+        cfg,
+        white_list,
+        gray_list,
+        Vec::new(),
+        static_ban_list,
+    );
 
     Ok(address_book)
 }
